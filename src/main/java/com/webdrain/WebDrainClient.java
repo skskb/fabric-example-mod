@@ -42,8 +42,9 @@ public class WebDrainClient implements ClientModInitializer {
     private static final int PLAYER_Y_ABOVE = 2;
     private static final double MAX_PLAYER_DISTANCE = 12.0;
     private static final double SAFE_RADIUS = 2.0;
-    private static final int HITWEB_SIM_TICKS = 60;    // how far ahead to simulate the fall
-    private static final double HITWEB_REACH = 4.5;
+    private static final int HITWEB_SIM_TICKS = 60;   // how far ahead to simulate the fall
+    private static final double HITWEB_REACH = 5.0;   // measured to the ground block you click
+    private static final boolean HITWEB_DEBUG = true; // set to false to hide the action bar messages
 
     private static boolean enabled = true;
     private static int cooldown = 0;
@@ -168,26 +169,47 @@ public class WebDrainClient implements ClientModInitializer {
 
     // ---------------- HitWeb ----------------
 
+    private static void debug(ClientPlayerEntity self, String msg) {
+        if (HITWEB_DEBUG) self.sendMessage(Text.literal("HitWeb: " + msg), true);
+    }
+
     private static void onHit(MinecraftClient client, PlayerEntity target) {
         ClientPlayerEntity self = client.player;
         if (self == null || client.world == null || client.interactionManager == null) return;
 
         // Chance meter (0-100)
         int chance = WebDrainConfig.INSTANCE.hitWebChance;
-        if (chance <= 0 || ThreadLocalRandom.current().nextInt(100) >= chance) return;
+        if (chance <= 0 || ThreadLocalRandom.current().nextInt(100) >= chance) {
+            debug(self, "skipped by chance roll");
+            return;
+        }
 
         int webSlot = findCobwebHotbarSlot(self);
-        if (webSlot == -1) return;
+        if (webSlot == -1) {
+            debug(self, "no cobweb in hotbar");
+            return;
+        }
 
         BlockPos webPos = predictLanding(client.world, self, target);
-        if (webPos == null) return;
-
-        BlockState at = client.world.getBlockState(webPos);
-        if (!(at.isAir() || at.isOf(Blocks.WATER))) return; // blocked or already webbed
-
-        if (self.getEyePos().distanceTo(Vec3d.ofCenter(webPos)) > HITWEB_REACH) return;
+        if (webPos == null) {
+            debug(self, "no landing found");
+            return;
+        }
 
         BlockPos ground = webPos.down();
+        double dist = self.getEyePos().distanceTo(Vec3d.ofCenter(ground));
+
+        BlockState at = client.world.getBlockState(webPos);
+        if (!(at.isAir() || at.isOf(Blocks.WATER))) {
+            debug(self, "spot blocked or already webbed");
+            return;
+        }
+
+        if (dist > HITWEB_REACH) {
+            debug(self, "landing " + String.format("%.1f", dist) + " blocks away (too far)");
+            return;
+        }
+
         int originalSlot = self.getInventory().getSelectedSlot();
         self.getInventory().setSelectedSlot(webSlot);
 
@@ -197,6 +219,8 @@ public class WebDrainClient implements ClientModInitializer {
 
         self.getInventory().setSelectedSlot(originalSlot);
         client.interactionManager.tick();
+
+        debug(self, "placed, landing " + String.format("%.1f", dist) + " blocks away");
     }
 
     // Vanilla LivingEntity.takeKnockback: halve old velocity, push away from (dirX, dirZ)
