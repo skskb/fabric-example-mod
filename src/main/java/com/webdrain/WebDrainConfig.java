@@ -10,7 +10,8 @@ import java.nio.file.Path;
 public class WebDrainConfig {
     public boolean webFlowingWater = false;
     public boolean safeRadiusEnabled = true;
-    public boolean hitWebEnabled = false; // web the landing spot of players you hit
+    public boolean hitWebEnabled = false;
+    public int hitWebChance = 100; // 0-100 percent
     public int placementsPerTick = 4;
     public int tickDelay = 0;
 
