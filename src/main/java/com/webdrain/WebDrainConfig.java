@@ -9,9 +9,10 @@ import java.nio.file.Path;
 
 public class WebDrainConfig {
     public boolean webFlowingWater = false;
-    public boolean safeRadiusEnabled = true; // protects water within 2 blocks of you
-    public int placementsPerTick = 4; // 1-16: webs placed each round
-    public int tickDelay = 0;         // 0-20: ticks between rounds (0 = every tick, fastest)
+    public boolean safeRadiusEnabled = true;
+    public boolean hitWebEnabled = false; // web the landing spot of players you hit
+    public int placementsPerTick = 4;
+    public int tickDelay = 0;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path PATH = FabricLoader.getInstance().getConfigDir().resolve("webdrain.json");
