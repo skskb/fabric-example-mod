@@ -4,8 +4,8 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
-import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -21,6 +21,7 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class WebDrainClient implements ClientModInitializer {
 
@@ -40,17 +42,12 @@ public class WebDrainClient implements ClientModInitializer {
     private static final int PLAYER_Y_ABOVE = 2;
     private static final double MAX_PLAYER_DISTANCE = 12.0;
     private static final double SAFE_RADIUS = 2.0;
-    private static final int HITWEB_DELAY_TICKS = 2;   // wait for knockback before webbing
-    private static final int HITWEB_MAX_FALL = 40;     // how far down to look for the landing spot
+    private static final int HITWEB_SIM_TICKS = 60;    // how far ahead to simulate the fall
     private static final double HITWEB_REACH = 4.5;
 
     private static boolean enabled = true;
     private static int cooldown = 0;
     private static KeyBinding toggleKey;
-
-    // HitWeb state
-    private static PlayerEntity hitTarget = null;
-    private static int hitTicks = 0;
 
     @Override
     public void onInitializeClient() {
@@ -61,12 +58,11 @@ public class WebDrainClient implements ClientModInitializer {
                 KeyBinding.Category.create(Identifier.of("webdrain", "main"))
         ));
 
-        // When you hit a player, remember them so we can web their landing spot
+        // HitWeb: runs in the same tick as your attack (0 tick delay)
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
             if (world.isClient() && enabled && WebDrainConfig.INSTANCE.hitWebEnabled
                     && entity instanceof PlayerEntity target && target != player) {
-                hitTarget = target;
-                hitTicks = HITWEB_DELAY_TICKS;
+                onHit(MinecraftClient.getInstance(), target);
             }
             return ActionResult.PASS;
         });
@@ -92,8 +88,6 @@ public class WebDrainClient implements ClientModInitializer {
         if (findCobwebHotbarSlot(self) == -1) return;
 
         WebDrainConfig cfg = WebDrainConfig.INSTANCE;
-
-        handleHitWeb(client, self, cfg);
 
         if (cooldown > 0) { cooldown--; return; }
 
@@ -172,44 +166,107 @@ public class WebDrainClient implements ClientModInitializer {
         }
     }
 
-    // Places a cobweb on top of the ground below the player you just hit
-    private void handleHitWeb(MinecraftClient client, ClientPlayerEntity self, WebDrainConfig cfg) {
-        if (hitTarget == null) return;
-        if (!cfg.hitWebEnabled || hitTarget.isRemoved()) { hitTarget = null; return; }
-        if (--hitTicks > 0) return;
+    // ---------------- HitWeb ----------------
 
-        PlayerEntity target = hitTarget;
-        hitTarget = null;
+    private static void onHit(MinecraftClient client, PlayerEntity target) {
+        ClientPlayerEntity self = client.player;
+        if (self == null || client.world == null || client.interactionManager == null) return;
 
-        World world = client.world;
-        BlockPos start = target.getBlockPos();
+        // Chance meter (0-100)
+        int chance = WebDrainConfig.INSTANCE.hitWebChance;
+        if (chance <= 0 || ThreadLocalRandom.current().nextInt(100) >= chance) return;
 
-        for (int i = 1; i <= HITWEB_MAX_FALL; i++) {
-            BlockPos ground = start.down(i);
-            BlockState state = world.getBlockState(ground);
-            if (state.isAir() || state.getCollisionShape(world, ground).isEmpty()) continue;
+        int webSlot = findCobwebHotbarSlot(self);
+        if (webSlot == -1) return;
 
-            // Found the floor. The web goes in the block above it.
-            BlockPos webPos = ground.up();
-            BlockState above = world.getBlockState(webPos);
-            if (!(above.isAir() || above.isOf(Blocks.WATER))) return; // blocked or already webbed
+        BlockPos webPos = predictLanding(client.world, self, target);
+        if (webPos == null) return;
 
-            if (self.getEyePos().distanceTo(Vec3d.ofCenter(webPos)) > HITWEB_REACH) return;
+        BlockState at = client.world.getBlockState(webPos);
+        if (!(at.isAir() || at.isOf(Blocks.WATER))) return; // blocked or already webbed
 
-            int webSlot = findCobwebHotbarSlot(self);
-            if (webSlot == -1) return;
+        if (self.getEyePos().distanceTo(Vec3d.ofCenter(webPos)) > HITWEB_REACH) return;
 
-            int originalSlot = self.getInventory().getSelectedSlot();
-            self.getInventory().setSelectedSlot(webSlot);
+        BlockPos ground = webPos.down();
+        int originalSlot = self.getInventory().getSelectedSlot();
+        self.getInventory().setSelectedSlot(webSlot);
 
-            Vec3d topFace = new Vec3d(ground.getX() + 0.5, ground.getY() + 1.0, ground.getZ() + 0.5);
-            BlockHitResult hit = new BlockHitResult(topFace, Direction.UP, ground, false);
-            client.interactionManager.interactBlock(self, Hand.MAIN_HAND, hit);
+        Vec3d topFace = new Vec3d(ground.getX() + 0.5, ground.getY() + 1.0, ground.getZ() + 0.5);
+        BlockHitResult hit = new BlockHitResult(topFace, Direction.UP, ground, false);
+        client.interactionManager.interactBlock(self, Hand.MAIN_HAND, hit);
 
-            self.getInventory().setSelectedSlot(originalSlot);
-            client.interactionManager.tick();
-            return;
+        self.getInventory().setSelectedSlot(originalSlot);
+        client.interactionManager.tick();
+    }
+
+    // Vanilla LivingEntity.takeKnockback: halve old velocity, push away from (dirX, dirZ)
+    private static double[] knockback(double[] v, boolean onGround, double dirX, double dirZ, double strength) {
+        double len = Math.sqrt(dirX * dirX + dirZ * dirZ);
+        if (len < 1.0E-4) return v;
+        double kx = dirX / len * strength;
+        double kz = dirZ / len * strength;
+        double vy = onGround ? Math.min(0.4, v[1] / 2.0 + strength) : v[1];
+        return new double[]{v[0] / 2.0 - kx, vy, v[2] / 2.0 - kz};
+    }
+
+    // Simulates the knockback and the fall, returns the air block where the target lands
+    private static BlockPos predictLanding(World world, ClientPlayerEntity attacker, PlayerEntity target) {
+        Vec3d tv = target.getVelocity();
+        double[] v = {tv.x, tv.y, tv.z};
+        boolean onGround = target.isOnGround();
+
+        // Base knockback: away from the attacker's position
+        v = knockback(v, onGround,
+                attacker.getX() - target.getX(), attacker.getZ() - target.getZ(), 0.4);
+
+        // Sprint hit: extra knockback along the direction you are facing
+        if (attacker.isSprinting()) {
+            double yaw = Math.toRadians(attacker.getYaw());
+            v = knockback(v, onGround, Math.sin(yaw), -Math.cos(yaw), 0.5);
         }
+
+        double vx = v[0], vy = v[1], vz = v[2];
+        Box box = target.getBoundingBox();
+
+        for (int t = 0; t < HITWEB_SIM_TICKS; t++) {
+            // Horizontal movement, one axis at a time
+            Box xb = box.offset(vx, 0, 0);
+            if (!world.getBlockCollisions(target, xb).iterator().hasNext()) box = xb; else vx = 0;
+
+            Box zb = box.offset(0, 0, vz);
+            if (!world.getBlockCollisions(target, zb).iterator().hasNext()) box = zb; else vz = 0;
+
+            // Vertical movement
+            Box yb = box.offset(0, vy, 0);
+            if (!world.getBlockCollisions(target, yb).iterator().hasNext()) {
+                box = yb;
+            } else if (vy < 0) {
+                return findWebSpot(world, box);
+            } else {
+                vy = 0; // bumped head
+            }
+
+            // Vanilla air physics
+            vy = (vy - 0.08) * 0.98;
+            vx *= 0.91;
+            vz *= 0.91;
+        }
+        return null;
+    }
+
+    // Given the box at the moment of landing, find the air block above the floor
+    private static BlockPos findWebSpot(World world, Box box) {
+        double cx = (box.minX + box.maxX) / 2.0;
+        double cz = (box.minZ + box.maxZ) / 2.0;
+        BlockPos cell = BlockPos.ofFloored(cx, box.minY, cz);
+
+        for (int k = 0; k <= 3; k++) {
+            BlockPos below = cell.down(k);
+            if (!world.getBlockState(below).getCollisionShape(world, below).isEmpty()) {
+                return below.up();
+            }
+        }
+        return null;
     }
 
     private static int findCobwebHotbarSlot(ClientPlayerEntity player) {
