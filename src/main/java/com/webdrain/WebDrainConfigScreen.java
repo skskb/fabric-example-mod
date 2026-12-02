@@ -19,7 +19,7 @@ public class WebDrainConfigScreen extends Screen {
     protected void init() {
         WebDrainConfig cfg = WebDrainConfig.INSTANCE;
         int x = this.width / 2 - 100;
-        int y = this.height / 4 - 14;
+        int y = Math.max(10, this.height / 4 - 28);
 
         addDrawableChild(ButtonWidget.builder(flowingText(cfg), b -> {
             cfg.webFlowingWater = !cfg.webFlowingWater;
@@ -36,14 +36,17 @@ public class WebDrainConfigScreen extends Screen {
             b.setMessage(hitWebText(cfg));
         }).dimensions(x, y + 56, 200, 20).build());
 
-        addDrawableChild(new IntSlider(x, y + 84, 200, 20, "Webs per round", 1, 16,
+        addDrawableChild(new IntSlider(x, y + 84, 200, 20, "HitWeb chance %", 0, 100,
+                cfg.hitWebChance, v -> cfg.hitWebChance = v));
+
+        addDrawableChild(new IntSlider(x, y + 112, 200, 20, "Webs per round", 1, 16,
                 cfg.placementsPerTick, v -> cfg.placementsPerTick = v));
 
-        addDrawableChild(new IntSlider(x, y + 112, 200, 20, "Delay (ticks)", 0, 20,
+        addDrawableChild(new IntSlider(x, y + 140, 200, 20, "Delay (ticks)", 0, 20,
                 cfg.tickDelay, v -> cfg.tickDelay = v));
 
         addDrawableChild(ButtonWidget.builder(Text.literal("Done"), b -> close())
-                .dimensions(x, y + 152, 200, 20).build());
+                .dimensions(x, y + 180, 200, 20).build());
     }
 
     private static Text flowingText(WebDrainConfig cfg) {
