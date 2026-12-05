@@ -4,7 +4,6 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
-import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
@@ -44,18 +43,13 @@ public class WebDrainClient implements ClientModInitializer {
     private static final double SAFE_RADIUS = 2.0;
 
     // --- HitWeb tweakables ---
-    private static final int HITWEB_SIM_TICKS = 60;          // how far ahead to simulate the flight
-    private static final double HITWEB_REACH = 5.2;          // max distance from your eyes to the spot you click
-    private static final boolean HITWEB_ENFORCE_REACH = true; // false = always try the exact landing, even if far
-    private static final boolean HITWEB_FALLBACK = true;     // web the farthest reachable spot on the flight path
-    private static final int HITWEB_GROUND_SCAN = 40;        // how far down to look for the floor
-    private static final boolean HITWEB_DEBUG = true;        // action bar messages
+    private static final int HITWEB_SIM_TICKS = 60;   // how far ahead to simulate the flight
+    private static final int HITWEB_GROUND_SCAN = 40; // how far down to look for the floor
+    private static final boolean HITWEB_DEBUG = true; // action bar messages
 
     private static boolean enabled = true;
     private static int cooldown = 0;
     private static KeyBinding toggleKey;
-
-    private record Flight(List<Vec3d> path, boolean landed) {}
 
     @Override
     public void onInitializeClient() {
@@ -174,19 +168,10 @@ public class WebDrainClient implements ClientModInitializer {
         }
     }
 
-    // ---------------- HitWeb ----------------
+    // ---------------- HitWeb (no reach, blocked-spot or fallback checks) ----------------
 
     private static void debug(ClientPlayerEntity self, String msg) {
         if (HITWEB_DEBUG) self.sendMessage(Text.literal("HitWeb: " + msg), true);
-    }
-
-    private static boolean placeable(World world, BlockPos pos) {
-        BlockState s = world.getBlockState(pos);
-        return s.isAir() || s.isOf(Blocks.WATER);
-    }
-
-    private static Vec3d topFace(BlockPos ground) {
-        return new Vec3d(ground.getX() + 0.5, ground.getY() + 1.0, ground.getZ() + 0.5);
     }
 
     private static void onHit(MinecraftClient client, PlayerEntity target) {
@@ -207,67 +192,32 @@ public class WebDrainClient implements ClientModInitializer {
             return;
         }
 
-        Flight flight = simulate(world, self, target);
-        List<Vec3d> path = flight.path();
+        List<Vec3d> path = simulate(world, self, target);
         if (path.isEmpty()) {
             debug(self, "no flight path");
             return;
         }
 
-        Vec3d eye = self.getEyePos();
-        int last = path.size() - 1;
-        int stop = HITWEB_FALLBACK ? 0 : last;
-
-        BlockPos chosenGround = null;
-        boolean exact = false;
-        double chosenDist = 0;
-        double landingDist = -1;
-
-        // Start at the predicted landing and walk back along the path until a reachable spot is found
-        for (int i = last; i >= stop; i--) {
-            BlockPos ground = findGround(world, path.get(i));
-            if (ground == null) continue;
-
-            double dist = eye.distanceTo(topFace(ground));
-            boolean isLanding = (i == last && flight.landed());
-            if (isLanding) landingDist = dist;
-
-            if (!placeable(world, ground.up())) continue;
-
-            if (dist <= HITWEB_REACH) {
-                chosenGround = ground;
-                chosenDist = dist;
-                exact = isLanding;
-                break;
-            }
-
-            // Reach safeguard off: try the exact landing even if it is far
-            if (isLanding && !HITWEB_ENFORCE_REACH) {
-                chosenGround = ground;
-                chosenDist = dist;
-                exact = true;
-                break;
-            }
-        }
-
-        if (chosenGround == null) {
-            debug(self, "nothing reachable (landing "
-                    + (landingDist < 0 ? "unknown" : String.format("%.1f", landingDist) + " blocks away") + ")");
+        // Always use the predicted landing (end of the path)
+        BlockPos ground = findGround(world, path.get(path.size() - 1));
+        if (ground == null) {
+            debug(self, "no floor found");
             return;
         }
+
+        Vec3d face = new Vec3d(ground.getX() + 0.5, ground.getY() + 1.0, ground.getZ() + 0.5);
+        double dist = self.getEyePos().distanceTo(face);
 
         int originalSlot = self.getInventory().getSelectedSlot();
         self.getInventory().setSelectedSlot(webSlot);
 
-        BlockHitResult hit = new BlockHitResult(topFace(chosenGround), Direction.UP, chosenGround, false);
+        BlockHitResult hit = new BlockHitResult(face, Direction.UP, ground, false);
         client.interactionManager.interactBlock(self, Hand.MAIN_HAND, hit);
 
         self.getInventory().setSelectedSlot(originalSlot);
         client.interactionManager.tick();
 
-        debug(self, (exact ? "placed at landing, " : "placed fallback, ")
-                + String.format("%.1f", chosenDist) + " blocks away"
-                + (landingDist >= 0 && !exact ? " (landing was " + String.format("%.1f", landingDist) + ")" : ""));
+        debug(self, "sent placement, " + String.format("%.1f", dist) + " blocks away");
     }
 
     // Vanilla LivingEntity.takeKnockback: halve old velocity, push away from (dirX, dirZ)
@@ -280,17 +230,15 @@ public class WebDrainClient implements ClientModInitializer {
         return new double[]{v[0] / 2.0 - kx, vy, v[2] / 2.0 - kz};
     }
 
-    // Simulates the knockback and the flight. Returns every tick's position (feet) and whether it landed.
-    private static Flight simulate(World world, ClientPlayerEntity attacker, PlayerEntity target) {
+    // Simulates knockback and flight; returns the feet position each tick (last = landing)
+    private static List<Vec3d> simulate(World world, ClientPlayerEntity attacker, PlayerEntity target) {
         Vec3d tv = target.getVelocity();
         double[] v = {tv.x, tv.y, tv.z};
         boolean onGround = target.isOnGround();
 
-        // Base knockback: away from the attacker
         v = knockback(v, onGround,
                 attacker.getX() - target.getX(), attacker.getZ() - target.getZ(), 0.4);
 
-        // Sprint hit: extra knockback along the direction you are facing
         if (attacker.isSprinting()) {
             double yaw = Math.toRadians(attacker.getYaw());
             v = knockback(v, onGround, Math.sin(yaw), -Math.cos(yaw), 0.5);
@@ -318,13 +266,13 @@ public class WebDrainClient implements ClientModInitializer {
             }
 
             path.add(new Vec3d((box.minX + box.maxX) / 2.0, box.minY, (box.minZ + box.maxZ) / 2.0));
-            if (landed) return new Flight(path, true);
+            if (landed) break;
 
             vy = (vy - 0.08) * 0.98;
             vx *= 0.91;
             vz *= 0.91;
         }
-        return new Flight(path, false);
+        return path;
     }
 
     // First solid block at or below a point
